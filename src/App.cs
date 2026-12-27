@@ -18,7 +18,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle(MusePaper.Product.Title)]
 [assembly: AssemblyDescription("Local wallpaper layer for " + MusePaper.Product.Host)]
-[assembly: AssemblyVersion("2.5.0.0")]
+[assembly: AssemblyVersion("2.5.1.0")]
 namespace MusePaper
 {
     internal sealed class Panel

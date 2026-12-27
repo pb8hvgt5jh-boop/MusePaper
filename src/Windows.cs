@@ -76,7 +76,7 @@ namespace MusePaper
         [DllImport("user32.dll")]
         internal static extern IntPtr GetAncestor(IntPtr h, int cmd);
         [DllImport("user32.dll")]
-        static extern bool GetClientRect(IntPtr h, out Rect rect);
+        internal static extern bool GetClientRect(IntPtr h, out Rect rect);
         [DllImport("user32.dll")]
         static extern bool ClientToScreen(IntPtr h, ref Pt pt);
         [DllImport("user32.dll")]
@@ -284,11 +284,12 @@ namespace MusePaper
         readonly Func<IntPtr> testHost;
         readonly bool preferChild;
         HwndSource surface;
+        VideoFrame videoFrame;
         internal bool Embedded
         {
             get
             {
-                return surface != null && !surface.IsDisposed;
+                return videoFrame != null || (surface != null && !surface.IsDisposed);
             }
         }
 
@@ -344,7 +345,7 @@ namespace MusePaper
             dragging = false;
             placementMisses = 0;
             if (Target != IntPtr.Zero)
-                follower = new Follow(Target, Changed);
+                follower = new Follow(Target, Changed, Embedded, videoFrame != null);
         }
 
         // The app owns this transparent popup, never the Muse window. The OS can
@@ -390,6 +391,20 @@ namespace MusePaper
                     return;
                 }
 
+                if (type == 0x800B && videoFrame != null)
+                {
+                    // The native child stays at (0,0) during a move. Avoid
+                    // synchronous DWM queries and needless window positioning.
+                    if (hidden || (dragging && HideOnDrag))
+                        return;
+                    Win.Rect area;
+                    if (Win.GetClientRect(Target, out area) && area.W >= 260 && area.H >= 180)
+                    {
+                        if (videoFrame.NeedsResize(area.W, area.H) && OwnLayer())
+                            Position(area);
+                        return;
+                    }
+                }
                 if (type == 0x800B && !hidden && !(dragging && HideOnDrag) && Win.Pid(Target) == targetPid && Win.Visible(Target) && OwnLayer())
                 {
                     var r = Win.Bounds(Target);
@@ -417,6 +432,8 @@ namespace MusePaper
                 return false;
             if (Item.Scene)
                 return MyPlayer() == Handle;
+            if (videoFrame != null)
+                return Handle == videoFrame.Handle && videoFrame.Valid;
             if (surface != null)
                 return Embedded && surface.Handle == Handle && Win.GetAncestor(Handle, 1) == Target;
             return canvas != null && new WindowInteropHelper(canvas).Handle == Handle;
@@ -425,6 +442,8 @@ namespace MusePaper
         void Position(Win.Rect r)
         {
             bool ok = Embedded ? Win.FitChild(Handle, Target, r) : Win.Place(Handle, Target, r);
+            if (ok && videoFrame != null)
+                ok = videoFrame.Resize(r.W, r.H);
             if (!ok)
             {
                 placementMisses++;
@@ -447,7 +466,7 @@ namespace MusePaper
 
         void Bind(IntPtr next)
         {
-            if (surface != null && next != Target)
+            if ((surface != null || videoFrame != null) && next != Target)
                 CloseCanvas();
             Target = next;
             targetPid = Win.Pid(next);
@@ -548,6 +567,16 @@ namespace MusePaper
         {
             if (!preferChild || Win.Pid(Target) != targetPid || targetPid == 0)
                 return false;
+            if (Item.Video)
+            {
+                videoFrame = VideoFrame.Create(Target, View, strength);
+                if (videoFrame != null)
+                {
+                    Handle = videoFrame.Handle;
+                    layerPid = Win.Pid(Handle);
+                    return true;
+                }
+            }
             var bounds = Win.DesignBounds(Target);
             var parameters = new HwndSourceParameters(Product.Title + " Surface", Math.Max(1, bounds.W), Math.Max(1, bounds.H))
             {
@@ -675,6 +704,11 @@ namespace MusePaper
                 old.Source = null;
             }
 
+            if (videoFrame != null)
+            {
+                videoFrame.Dispose();
+                videoFrame = null;
+            }
             if (surface != null)
             {
                 if (!surface.IsDisposed)
@@ -721,7 +755,12 @@ namespace MusePaper
         internal void SetIntensity(int alpha)
         {
             strength = Math.Max(3, Math.Min(38, alpha));
-            if (Embedded)
+            if (videoFrame != null)
+            {
+                if (videoFrame.Valid && !videoFrame.SetAlpha(strength))
+                    throw new InvalidOperationException("无法设置视频透明度，请使用兼容模式。");
+            }
+            else if (Embedded)
                 View.Opacity = strength / 100.0;
             else if (canvas != null)
                 canvas.Opacity = strength / 100.0;
@@ -794,13 +833,18 @@ namespace MusePaper
                     throw new Exception("独立场景窗口已关闭。");
                 CloseCanvas();
                 CreateCanvas();
+                Watch();
             }
 
             // Losing focus (including a temporary null foreground HWND) does not
             // mean the host is invisible. The z-order determines occlusion.
             bool visible = Win.Visible(Target);
             if (!visible || (fg != IntPtr.Zero && fg != Target))
+            {
                 dragging = false;
+                if (follower != null)
+                    follower.StopSizing();
+            }
             if (!visible || (dragging && HideOnDrag))
             {
                 Conceal();

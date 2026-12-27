@@ -1,4 +1,4 @@
-param([switch]$Test)
+param([switch]$Test, [string]$Video)
 
 $ErrorActionPreference = 'Stop'
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
@@ -15,7 +15,11 @@ $flags = @('/nologo','/optimize+','/platform:x64','/codepage:65001',
     "/win32icon:$src\MusePaper.ico",
     "/win32manifest:$src\Paper.manifest")
 $product = 'MusePaper'
-if ($Test) {
+if ($Video) {
+    $target = Join-Path $bin 'VideoMotion.exe'
+    $flags += @('/target:exe','/main:MusePaper.VideoMotion')
+    $files += (Join-Path $PSScriptRoot 'tests\VideoMotion.cs')
+} elseif ($Test) {
     $target = Join-Path $bin 'Regression.exe'
     $flags += @('/target:exe','/main:MusePaper.Regression')
     $files += (Join-Path $PSScriptRoot 'tests\Regression.cs')
@@ -25,13 +29,16 @@ if ($Test) {
 }
 & $compiler @flags "/out:$target" @files
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-if (!$Test -and (Test-Path -LiteralPath "$PSScriptRoot\examples")) {
+if (!$Video -and !$Test -and (Test-Path -LiteralPath "$PSScriptRoot\examples")) {
     [void][System.IO.Directory]::CreateDirectory("$bin\examples")
     Get-ChildItem -LiteralPath "$PSScriptRoot\examples" -Filter '*.png' -File |
         Copy-Item -Destination "$bin\examples" -Force
 }
 Write-Output "Built $target"
-if ($Test) {
+if ($Video) {
+    & $target (Resolve-Path -LiteralPath $Video).Path
+    if ($LASTEXITCODE -ne 0) { throw 'Video motion check failed.' }
+} elseif ($Test) {
     & $target
     if ($LASTEXITCODE -ne 0) { throw 'Regression failed.' }
 }
